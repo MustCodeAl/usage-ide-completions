@@ -1,0 +1,48 @@
+# mise-en-place configuration and tasks for `usage-ide-completions`
+
+[tools]
+mr-boxington = "latest"
+cargo-deny = "0.20"
+cargo-nextest = "0.9"
+
+[tasks.fmt]
+description = "Format all Rust sources"
+run = "cargo fmt --all"
+
+[tasks."fmt:check"]
+description = "Check Rust formatting"
+run = "cargo fmt --all -- --check"
+
+[tasks.clippy]
+description = "Run strict clippy across default and all-features builds"
+run = [
+  "cargo clippy --all-targets --no-default-features -- -D warnings",
+  "cargo clippy --all-targets --all-features -- -D warnings",
+]
+
+[tasks.test]
+description = "Run tests across default and all-features builds"
+run = [
+  "cargo test --no-default-features",
+  "cargo test --all-features",
+]
+
+[tasks.doc]
+description = "Build rustdoc with warnings denied"
+run = 'RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features'
+
+[tasks.deny]
+description = "Run cargo-deny license and advisory checks"
+run = "cargo deny check"
+
+[tasks.ci]
+description = "Full verification pipeline"
+run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --all-targets --no-default-features -- -D warnings",
+  "cargo clippy --all-targets --all-features -- -D warnings",
+  "cargo test --no-default-features",
+  "cargo test --all-features",
+  'RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features',
+  "cargo deny check",
+]

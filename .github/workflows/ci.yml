@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format, Clippy, Test & Docs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v5
+        with:
+          version: "2026.12.0"
+          install: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: jdx/mr-boxington-action@v1
+        with:
+          cache-key-suffix: check
+          save-on-pull-request: true
+      - name: Check formatting
+        run: mise run fmt:check
+      - name: Run clippy
+        run: mise run clippy
+      - name: Run tests
+        run: mise run test
+      - name: Build rustdoc
+        run: mise run doc
+      - name: Check licenses and advisories
+        uses: EmbarkStudios/cargo-deny-action@v2

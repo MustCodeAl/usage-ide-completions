@@ -2,7 +2,6 @@
 name = "usage-ide-completions"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 authors = ["MustCodeAl"]
 description = "Generate IDE-style terminal completions (Warp Terminal, Microsoft Inshellisense, Carapace, Nushell, Warp Workflows, and withfig/autocomplete Fig.Spec) from usage-rs CLIs."
@@ -11,6 +10,7 @@ documentation = "https://docs.rs/usage-ide-completions"
 readme = "README.md"
 keywords = ["usage-rs", "completions", "warp", "inshellisense", "carapace"]
 categories = ["command-line-utilities", "development-tools"]
+exclude = [".github/", "deny.toml", "mise.toml"]
 
 [package.metadata.docs.rs]
 all-features = true
