@@ -1,0 +1,59 @@
+[package]
+name = "usage-ide-completions"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+authors = ["MustCodeAl"]
+description = "Generate IDE-style terminal completions (Warp Terminal, Microsoft Inshellisense, Carapace, Nushell, Warp Workflows, and withfig/autocomplete Fig.Spec) from usage-rs CLIs."
+repository = "https://github.com/MustCodeAl/usage-ide-completions"
+documentation = "https://docs.rs/usage-ide-completions"
+readme = "README.md"
+keywords = ["usage-rs", "completions", "warp", "inshellisense", "carapace"]
+categories = ["command-line-utilities", "development-tools"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+kdl = ["dep:usage-lib"]
+cli = ["kdl"]
+
+[[bin]]
+name = "usage-ide-completions"
+path = "src/bin/usage_ide_completions.rs"
+required-features = ["cli"]
+
+[dependencies]
+serde_json = "1"
+thiserror = "2"
+usage-rs = { version = "7.7", default-features = false, features = ["spec"] }
+usage-lib = { version = "7.7", default-features = false, optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+usage-rs = { version = "7.7", features = ["completions"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+fn_params_excessive_bools = "deny"
+struct_excessive_bools = "deny"
+redundant_clone = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
