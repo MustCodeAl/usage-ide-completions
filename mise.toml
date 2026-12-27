@@ -2,8 +2,8 @@
 
 [tools]
 mr-boxington = "latest"
-cargo-deny = "0.20"
-cargo-nextest = "0.9"
+cargo-deny = "latest"
+cargo-nextest = "latest"
 
 [tasks.fmt]
 description = "Format all Rust sources"
