@@ -1,6 +1,7 @@
 //! Integration tests covering every IDE-style completion target, options, edge cases,
 //! Usage KDL round-trips (`kdl` feature), and the standalone binary (`cli` feature).
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -30,10 +31,6 @@ enum TargetEnv {
     bin = "acme",
     about = "Manage \"workspace\" builds\nwith safe escaping \\ and hints"
 )]
-#[expect(
-    dead_code,
-    reason = "Fields are exercised via AcmeCli::spec() metadata"
-)]
 struct AcmeCli {
     /// Increase verbosity (-v, -vv).
     #[usage(short, long, global, count)]
@@ -52,10 +49,6 @@ struct AcmeCli {
 }
 
 #[derive(Debug, Subcommands)]
-#[expect(
-    dead_code,
-    reason = "Variants are exercised via AcmeCli::spec() metadata"
-)]
 enum AcmeCmd {
     /// Run checks on a workspace directory.
     #[usage(alias = "c", visible_alias = "chk")]
@@ -129,10 +122,6 @@ enum AcmeCmd {
 }
 
 #[derive(Debug, Subcommands)]
-#[expect(
-    dead_code,
-    reason = "Variants are exercised via AcmeCli::spec() metadata"
-)]
 enum CacheCmd {
     /// Permanently delete cached build artifacts.
     #[usage(effect = "destructive", alias = "rm")]
@@ -153,10 +142,6 @@ enum CacheCmd {
 
 #[derive(Debug, Cli)]
 #[usage(bin = "solo", about = "Single-command utility")]
-#[expect(
-    dead_code,
-    reason = "Fields are exercised via SoloCli::spec() metadata"
-)]
 struct SoloCli {
     /// Input file path.
     #[usage(value_hint = usage_rs::ValueHint::FilePath)]
@@ -171,94 +156,279 @@ fn find_by_name<'a>(items: &'a Value, expected: &str) -> Option<&'a Value> {
     })
 }
 
+fn require_by_name<'a>(items: &'a Value, expected: &str) -> &'a Value {
+    let found = find_by_name(items, expected);
+    assert!(
+        found.is_some(),
+        "expected entry named `{expected}` in {items}"
+    );
+    found.expect("verified Some above")
+}
+
+fn os_args<'a>(raw: &'a [&'a str]) -> Vec<&'a OsStr> {
+    raw.iter().map(OsStr::new).collect()
+}
+
+#[test]
+fn cli_fixtures_parse_check_and_solo() {
+    let parsed_check = AcmeCli::try_parse_from(&os_args(&[
+        "acme",
+        "-vv",
+        "--config",
+        "cfg.toml",
+        "--internal-debug",
+        "check",
+        "--format",
+        "yaml",
+        "--output",
+        "out.txt",
+        "--timings",
+        "-t",
+        "lint",
+        "--color=auto",
+        "-p",
+        "8080",
+        "ws",
+        "a.rs",
+    ]))
+    .expect("valid check invocation should parse");
+    assert_eq!(parsed_check.verbose, 2, "counted verbose flag");
+    assert_eq!(
+        parsed_check.config,
+        Some(PathBuf::from("cfg.toml")),
+        "global config path"
+    );
+    assert!(parsed_check.internal_debug, "hidden flag parses");
+    assert!(
+        matches!(
+            parsed_check.cmd,
+            AcmeCmd::Check {
+                format: Some(OutputFormat::Yaml),
+                quiet: false,
+                output: Some(_),
+                timings: true,
+                ref tag,
+                color: Some(_),
+                port: Some(8080),
+                ref workspace,
+                ref files,
+            } if tag == &["lint"] && workspace == &PathBuf::from("ws") && files.len() == 1
+        ),
+        "parsed Check command fields"
+    );
+
+    let solo = SoloCli::try_parse_from(&os_args(&["solo", "data.txt"])).expect("solo CLI parses");
+    assert_eq!(
+        solo.input,
+        PathBuf::from("data.txt"),
+        "solo positional input"
+    );
+}
+
+#[test]
+fn cli_fixtures_parse_deploy_and_cache() {
+    let parsed_deploy = AcmeCli::try_parse_from(&os_args(&[
+        "acme",
+        "deploy",
+        "--env=prod",
+        "--hook",
+        "notify",
+        "app.tgz",
+        "extra",
+    ]))
+    .expect("valid deploy invocation should parse");
+    assert!(
+        matches!(
+            parsed_deploy.cmd,
+            AcmeCmd::Deploy {
+                env: TargetEnv::Prod,
+                hook: Some(_),
+                ref artifact,
+                internal_arg: Some(_),
+            } if artifact == &PathBuf::from("app.tgz")
+        ),
+        "parsed Deploy command fields"
+    );
+
+    let parsed_clear =
+        AcmeCli::try_parse_from(&os_args(&["acme", "cache", "clear", "--force", "tmp"]))
+            .expect("valid cache clear invocation should parse");
+    assert!(
+        matches!(
+            parsed_clear.cmd,
+            AcmeCmd::Cache {
+                action: CacheCmd::Clear {
+                    force: true,
+                    dir: Some(_)
+                }
+            }
+        ),
+        "parsed CacheCmd::Clear fields"
+    );
+
+    let parsed_stats = AcmeCli::try_parse_from(&os_args(&["acme", "cache", "stats"]))
+        .expect("valid cache stats invocation should parse");
+    assert!(
+        matches!(
+            parsed_stats.cmd,
+            AcmeCmd::Cache {
+                action: CacheCmd::Stats
+            }
+        ),
+        "parsed CacheCmd::Stats"
+    );
+
+    let parsed_maint = AcmeCli::try_parse_from(&os_args(&["acme", "internal-maintenance"]))
+        .expect("hidden subcommand still parses");
+    assert!(
+        matches!(parsed_maint.cmd, AcmeCmd::InternalMaintenance),
+        "parsed hidden maintenance variant"
+    );
+}
+
 #[test]
 fn target_parsing_display_and_extensions() {
-    assert_eq!(IdeTarget::ALL.len(), 7);
-    assert_eq!(IdeTarget::parse("warp").ok(), Some(IdeTarget::Warp));
-    assert_eq!(IdeTarget::parse("WARP-FIG").ok(), Some(IdeTarget::Warp));
     assert_eq!(
-        IdeTarget::parse("inshellisense").ok(),
-        Some(IdeTarget::Inshellisense)
+        IdeTarget::ALL.len(),
+        7,
+        "expected 7 targets in IdeTarget::ALL"
     );
     assert_eq!(
-        IdeTarget::parse("inshellisense-json").ok(),
-        Some(IdeTarget::InshellisenseJson)
+        IdeTarget::default(),
+        IdeTarget::Warp,
+        "default target must be Warp"
     );
-    assert_eq!(
-        IdeTarget::parse("fig-json").ok(),
-        Some(IdeTarget::InshellisenseJson)
-    );
-    assert_eq!(IdeTarget::parse("carapace").ok(), Some(IdeTarget::Carapace));
-    assert_eq!(IdeTarget::parse("nu").ok(), Some(IdeTarget::Nushell));
-    assert_eq!(IdeTarget::parse("nushell").ok(), Some(IdeTarget::Nushell));
-    assert_eq!(
-        IdeTarget::parse("warp-workflows").ok(),
-        Some(IdeTarget::WarpWorkflows)
-    );
-    assert_eq!(IdeTarget::parse("fig").ok(), Some(IdeTarget::Fig));
-    assert_eq!(IdeTarget::parse("withfig").ok(), Some(IdeTarget::Fig));
+
+    let cases = [
+        ("warp", IdeTarget::Warp),
+        ("WARP-FIG", IdeTarget::Warp),
+        ("inshellisense", IdeTarget::Inshellisense),
+        ("inshellisense-ts", IdeTarget::Inshellisense),
+        ("inshellisense-json", IdeTarget::InshellisenseJson),
+        ("fig-json", IdeTarget::InshellisenseJson),
+        ("json", IdeTarget::InshellisenseJson),
+        ("carapace", IdeTarget::Carapace),
+        ("carapace-yaml", IdeTarget::Carapace),
+        ("nu", IdeTarget::Nushell),
+        ("nushell", IdeTarget::Nushell),
+        ("warp-workflows", IdeTarget::WarpWorkflows),
+        ("warp-yaml", IdeTarget::WarpWorkflows),
+        ("workflows", IdeTarget::WarpWorkflows),
+        ("fig", IdeTarget::Fig),
+        ("withfig", IdeTarget::Fig),
+    ];
+    for (raw, expected) in cases {
+        assert_eq!(
+            IdeTarget::parse(raw).ok(),
+            Some(expected),
+            "target alias `{raw}` should parse to {expected:?}"
+        );
+    }
 
     for &target in IdeTarget::ALL {
         let roundtrip: Result<IdeTarget, _> = target.to_string().parse();
-        assert_eq!(roundtrip.ok(), Some(target));
+        assert_eq!(
+            roundtrip.ok(),
+            Some(target),
+            "Display/FromStr roundtrip failed for {target:?}"
+        );
     }
 
-    assert_eq!(IdeTarget::Warp.file_extension(), "ts");
-    assert_eq!(IdeTarget::Inshellisense.file_extension(), "ts");
-    assert_eq!(IdeTarget::Fig.file_extension(), "ts");
-    assert_eq!(IdeTarget::InshellisenseJson.file_extension(), "json");
-    assert_eq!(IdeTarget::Carapace.file_extension(), "yaml");
-    assert_eq!(IdeTarget::WarpWorkflows.file_extension(), "yaml");
-    assert_eq!(IdeTarget::Nushell.file_extension(), "nu");
+    assert_eq!(IdeTarget::Warp.file_extension(), "ts", "warp extension");
+    assert_eq!(
+        IdeTarget::Inshellisense.file_extension(),
+        "ts",
+        "inshellisense extension"
+    );
+    assert_eq!(IdeTarget::Fig.file_extension(), "ts", "fig extension");
+    assert_eq!(
+        IdeTarget::InshellisenseJson.file_extension(),
+        "json",
+        "json extension"
+    );
+    assert_eq!(
+        IdeTarget::Carapace.file_extension(),
+        "yaml",
+        "carapace extension"
+    );
+    assert_eq!(
+        IdeTarget::WarpWorkflows.file_extension(),
+        "yaml",
+        "warp-workflows extension"
+    );
+    assert_eq!(
+        IdeTarget::Nushell.file_extension(),
+        "nu",
+        "nushell extension"
+    );
 
     let err = IdeTarget::parse("bogus");
-    assert!(matches!(
-        err,
-        Err(UsageIdeCompletionsError::UnknownTarget(ref s)) if s == "bogus"
-    ));
+    assert!(
+        matches!(
+            err,
+            Err(UsageIdeCompletionsError::UnknownTarget(ref s)) if s == "bogus"
+        ),
+        "unknown target should return UnknownTarget(\"bogus\")"
+    );
 }
 
 #[test]
 fn renders_warp_inshellisense_and_fig_typescript_specs() {
     let spec = AcmeCli::spec();
-
     let warp_ts = render(spec, IdeTarget::Warp);
-    assert!(warp_ts.starts_with(
-        "// Auto-generated by usage-ide-completions (Warp Terminal / withfig/autocomplete Fig.Spec)."
-    ));
-    assert!(warp_ts.contains("const completionSpec: Fig.Spec = {"));
-    assert!(warp_ts.contains("name: \"acme\","));
-    assert!(warp_ts.contains(
-        "description: \"Manage \\\"workspace\\\" builds\\nwith safe escaping \\\\ and hints\","
-    ));
-    assert!(warp_ts.contains("name: [\"check\", \"c\", \"chk\"]"));
-    assert!(warp_ts.contains("isPersistent: true,"));
-    assert!(warp_ts.contains("isRepeatable: true,"));
-    assert!(warp_ts.contains("isRequired: true,"));
-    assert!(warp_ts.contains("isDangerous: true,"));
-    assert!(warp_ts.contains("requiresSeparator: true,"));
-    assert!(warp_ts.contains("exclusiveOn: [\"--timings\"],"));
-    assert!(warp_ts.contains("dependsOn: [\"--output\"],"));
-    assert!(warp_ts.contains("suggestions: [\"json\", \"yaml\", \"text\"],"));
-    assert!(warp_ts.contains("suggestions: [\"dev\", \"staging\", \"prod\"],"));
-    assert!(warp_ts.contains("template: \"folders\","));
-    assert!(warp_ts.contains("template: \"filepaths\","));
-    assert!(warp_ts.contains("isOptional: true,"));
-    assert!(warp_ts.contains("isVariadic: true,"));
-    assert!(warp_ts.ends_with("\nexport default completionSpec;\n"));
 
-    // Hidden items must be excluded.
-    assert!(!warp_ts.contains("internal-debug"));
-    assert!(!warp_ts.contains("internal_debug"));
-    assert!(!warp_ts.contains("internal-maintenance"));
-    assert!(!warp_ts.contains("internal_arg"));
+    assert!(
+        warp_ts.starts_with(
+            "// Auto-generated by usage-ide-completions (Warp Terminal / withfig/autocomplete Fig.Spec)."
+        ),
+        "warp TS should start with Warp header comment"
+    );
+    for needle in [
+        "const completionSpec: Fig.Spec = {",
+        "name: \"acme\",",
+        "description: \"Manage \\\"workspace\\\" builds\\nwith safe escaping \\\\ and hints\",",
+        "name: [\"check\", \"c\", \"chk\"]",
+        "isPersistent: true,",
+        "isRepeatable: true,",
+        "isRequired: true,",
+        "isDangerous: true,",
+        "requiresSeparator: true,",
+        "exclusiveOn: [\"--timings\"],",
+        "dependsOn: [\"--output\"],",
+        "suggestions: [\"json\", \"yaml\", \"text\"],",
+        "suggestions: [\"dev\", \"staging\", \"prod\"],",
+        "template: \"folders\",",
+        "template: \"filepaths\",",
+        "isOptional: true,",
+        "isVariadic: true,",
+    ] {
+        assert!(warp_ts.contains(needle), "warp TS missing `{needle}`");
+    }
+    assert!(
+        warp_ts.ends_with("\nexport default completionSpec;\n"),
+        "warp TS must end with default export"
+    );
+    for hidden in [
+        "internal-debug",
+        "internal_debug",
+        "internal-maintenance",
+        "internal_arg",
+    ] {
+        assert!(
+            !warp_ts.contains(hidden),
+            "hidden item `{hidden}` leaked into warp TS"
+        );
+    }
 
     let inshellisense_ts = render(spec, IdeTarget::Inshellisense);
     assert!(
-        inshellisense_ts.starts_with("/// <reference types=\"@withfig/autocomplete-types\" />\n")
+        inshellisense_ts.starts_with("/// <reference types=\"@withfig/autocomplete-types\" />\n"),
+        "inshellisense TS must begin with type reference"
     );
-    assert!(inshellisense_ts.contains("Microsoft Inshellisense / withfig/autocomplete Fig.Spec"));
-    assert!(inshellisense_ts.contains("export default completionSpec;"));
+    assert!(
+        inshellisense_ts.contains("Microsoft Inshellisense / withfig/autocomplete Fig.Spec"),
+        "inshellisense TS header missing dialect name"
+    );
 
     let custom_fig = render_fig_spec(
         spec,
@@ -266,191 +436,225 @@ fn renders_warp_inshellisense_and_fig_typescript_specs() {
             .with_header(HeaderComment::Omit)
             .with_export(ModuleExport::ConstOnly),
     );
-    assert!(custom_fig.starts_with("const completionSpec: Fig.Spec = {"));
-    assert!(!custom_fig.contains("export default completionSpec;"));
-    assert!(!custom_fig.contains("Auto-generated"));
+    assert!(
+        custom_fig.starts_with("const completionSpec: Fig.Spec = {"),
+        "Omit header option should start directly with completionSpec"
+    );
+    assert!(
+        !custom_fig.contains("export default completionSpec;"),
+        "ConstOnly option must omit default export"
+    );
+    assert!(
+        !custom_fig.contains("Auto-generated"),
+        "Omit header option must omit header comment"
+    );
 }
 
 #[test]
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "Integration test combines `?` JSON parsing with assertion macros"
-)]
-fn renders_valid_inshellisense_json_matching_typed_value() -> Result<(), Box<dyn std::error::Error>>
-{
+fn renders_valid_inshellisense_json_matching_typed_value() {
     let spec = AcmeCli::spec();
     let json_text = render(spec, IdeTarget::InshellisenseJson);
-    let parsed: Value = serde_json::from_str(&json_text)?;
-    let direct = render_fig_json_value(spec);
-    assert_eq!(parsed, direct);
-
-    assert_eq!(parsed["name"], "acme");
-
-    // Global root flags
-    let verbose = find_by_name(&parsed["options"], "--verbose").ok_or("missing --verbose")?;
-    assert_eq!(verbose["isPersistent"], true);
-    assert_eq!(verbose["isRepeatable"], true);
-
-    let config = find_by_name(&parsed["options"], "--config").ok_or("missing --config")?;
-    assert_eq!(config["isPersistent"], true);
-    assert_eq!(config["args"]["template"], "filepaths");
-
-    // Hidden root flag excluded
-    assert!(find_by_name(&parsed["options"], "--internal-debug").is_none());
-
-    // Hidden subcommand excluded
-    assert!(find_by_name(&parsed["subcommands"], "internal-maintenance").is_none());
-
-    // `check` subcommand
-    let check = find_by_name(&parsed["subcommands"], "check").ok_or("missing check")?;
-    assert_eq!(check["name"], json!(["check", "c", "chk"]));
-
-    let format = find_by_name(&check["options"], "--format").ok_or("missing --format")?;
+    let parsed: Value = serde_json::from_str(&json_text).expect("valid JSON output");
     assert_eq!(
-        format["args"]["suggestions"],
-        json!(["json", "yaml", "text"])
+        parsed,
+        render_fig_json_value(spec),
+        "rendered JSON string must match render_fig_json_value"
+    );
+    assert_eq!(parsed["name"], "acme", "root name");
+
+    let verbose = require_by_name(&parsed["options"], "--verbose");
+    assert_eq!(verbose["isPersistent"], true, "verbose is persistent");
+    assert_eq!(verbose["isRepeatable"], true, "verbose is repeatable");
+
+    let config = require_by_name(&parsed["options"], "--config");
+    assert_eq!(config["isPersistent"], true, "config is persistent");
+    assert_eq!(config["args"]["template"], "filepaths", "config file hint");
+
+    assert!(
+        find_by_name(&parsed["options"], "--internal-debug").is_none(),
+        "hidden root flag must be omitted"
+    );
+    assert!(
+        find_by_name(&parsed["subcommands"], "internal-maintenance").is_none(),
+        "hidden subcommand must be omitted"
     );
 
-    let quiet = find_by_name(&check["options"], "--quiet").ok_or("missing --quiet")?;
-    assert_eq!(quiet["exclusiveOn"], json!(["--timings"]));
+    assert_check_subcommand_json(&parsed);
+    assert_deploy_and_cache_json(&parsed);
+}
 
-    let timings = find_by_name(&check["options"], "--timings").ok_or("missing --timings")?;
-    assert_eq!(timings["dependsOn"], json!(["--output"]));
+fn assert_check_subcommand_json(parsed: &Value) {
+    let check = require_by_name(&parsed["subcommands"], "check");
+    assert_eq!(check["name"], json!(["check", "c", "chk"]), "check aliases");
 
-    let tag = find_by_name(&check["options"], "--tag").ok_or("missing --tag")?;
-    assert_eq!(tag["isRepeatable"], true);
+    let format = require_by_name(&check["options"], "--format");
+    assert_eq!(
+        format["args"]["suggestions"],
+        json!(["json", "yaml", "text"]),
+        "format choices"
+    );
+    assert_eq!(
+        require_by_name(&check["options"], "--quiet")["exclusiveOn"],
+        json!(["--timings"]),
+        "quiet exclusiveOn"
+    );
+    assert_eq!(
+        require_by_name(&check["options"], "--timings")["dependsOn"],
+        json!(["--output"]),
+        "timings dependsOn"
+    );
+    assert_eq!(
+        require_by_name(&check["options"], "--tag")["isRepeatable"],
+        true,
+        "tag repeatable"
+    );
+    assert_eq!(
+        require_by_name(&check["options"], "--color")["args"]["isOptional"],
+        true,
+        "color optional value"
+    );
+    assert_eq!(
+        require_by_name(&check["options"], "-p")["name"],
+        "-p",
+        "short-only port flag"
+    );
 
-    let color = find_by_name(&check["options"], "--color").ok_or("missing --color")?;
-    assert_eq!(color["args"]["isOptional"], true);
+    let args = check["args"].as_array().expect("check args array");
+    assert_eq!(args.len(), 2, "check arg count");
+    assert_eq!(args[0]["name"], "WORKSPACE", "first positional name");
+    assert_eq!(args[0]["template"], "folders", "first positional hint");
+    assert_eq!(args[1]["name"], "FILES", "second positional name");
+    assert_eq!(args[1]["template"], "filepaths", "second positional hint");
+    assert_eq!(args[1]["isVariadic"], true, "second positional variadic");
+}
 
-    let port = find_by_name(&check["options"], "-p").ok_or("missing -p")?;
-    assert_eq!(port["name"], "-p");
-
-    let args = check["args"]
-        .as_array()
-        .ok_or("check args should be array")?;
-    assert_eq!(args.len(), 2);
-    assert_eq!(args[0]["name"], "WORKSPACE");
-    assert_eq!(args[0]["template"], "folders");
-    assert_eq!(args[1]["name"], "FILES");
-    assert_eq!(args[1]["template"], "filepaths");
-    assert_eq!(args[1]["isVariadic"], true);
-
-    // `deploy` subcommand
-    let deploy = find_by_name(&parsed["subcommands"], "deploy").ok_or("missing deploy")?;
+fn assert_deploy_and_cache_json(parsed: &Value) {
+    let deploy = require_by_name(&parsed["subcommands"], "deploy");
     assert_eq!(
         deploy["args"]["name"], "ARTIFACT",
         "hidden internal_arg must be filtered out leaving single arg object"
     );
-    let env_flag = find_by_name(&deploy["options"], "--env").ok_or("missing --env")?;
-    assert_eq!(env_flag["isRequired"], true);
-    assert_eq!(env_flag["requiresSeparator"], true);
+    let env_flag = require_by_name(&deploy["options"], "--env");
+    assert_eq!(env_flag["isRequired"], true, "env required");
+    assert_eq!(env_flag["requiresSeparator"], true, "env requiresSeparator");
     assert_eq!(
         env_flag["args"]["suggestions"],
-        json!(["dev", "staging", "prod"])
+        json!(["dev", "staging", "prod"]),
+        "env choices"
     );
 
-    // Nested `cache -> clear` destructive subcommand & destructive flag
-    let cache = find_by_name(&parsed["subcommands"], "cache").ok_or("missing cache")?;
-    let clear = find_by_name(&cache["subcommands"], "clear").ok_or("missing cache clear")?;
-    assert_eq!(clear["name"], json!(["clear", "rm"]));
-    assert_eq!(clear["isDangerous"], true);
-    let force = find_by_name(&clear["options"], "--force").ok_or("missing --force")?;
-    assert_eq!(force["isDangerous"], true);
-
-    let stats = find_by_name(&cache["subcommands"], "stats").ok_or("missing cache stats")?;
-    assert_eq!(stats["isDangerous"], Value::Null);
-    Ok(())
+    let cache = require_by_name(&parsed["subcommands"], "cache");
+    let clear = require_by_name(&cache["subcommands"], "clear");
+    assert_eq!(clear["name"], json!(["clear", "rm"]), "clear aliases");
+    assert_eq!(clear["isDangerous"], true, "clear destructive effect");
+    assert_eq!(
+        require_by_name(&clear["options"], "--force")["isDangerous"],
+        true,
+        "force destructive effect"
+    );
+    assert_eq!(
+        require_by_name(&cache["subcommands"], "stats")["isDangerous"],
+        Value::Null,
+        "read command should not be dangerous"
+    );
 }
 
 #[test]
 fn renders_carapace_yaml_spec() {
     let spec = AcmeCli::spec();
     let yaml = render_carapace_spec(spec);
-    assert_eq!(yaml, render(spec, IdeTarget::Carapace));
-
+    assert_eq!(
+        yaml,
+        render(spec, IdeTarget::Carapace),
+        "render_carapace_spec must match unified render()"
+    );
     assert!(
         yaml.starts_with(
             "# yaml-language-server: $schema=https://carapace.sh/schemas/command.json\n"
-        )
+        ),
+        "carapace YAML must start with schema header"
     );
-    assert!(yaml.contains("name: \"acme\"\n"));
-    assert!(yaml.contains("persistentflags:\n"));
-    assert!(yaml.contains("\"-v, --verbose*\":"));
-    assert!(yaml.contains("\"-c, --config=\":"));
-    assert!(yaml.contains("config: [\"$files\"]"));
 
-    // Subcommand aliases, modifiers, completions, positional & positionalany
-    assert!(yaml.contains("aliases: [\"c\", \"chk\"]"));
-    assert!(yaml.contains("exclusiveflags:\n      - [\"quiet\", \"timings\"]\n"));
-    assert!(yaml.contains("\"-t, --tag=*\":"));
-    assert!(yaml.contains("\"--color?\":"));
-    assert!(yaml.contains("\"-p=\":"));
-    assert!(yaml.contains("\"-e, --env=!\":"));
-    assert!(yaml.contains("format: [\"json\", \"yaml\", \"text\"]"));
-    assert!(yaml.contains("env: [\"dev\", \"staging\", \"prod\"]"));
-    assert!(yaml.contains("hook: [\"$executables\"]"));
-    assert!(yaml.contains("positional:\n"));
-    assert!(yaml.contains("- [\"$directories\"]"));
-    assert!(yaml.contains("positionalany: [\"$files\"]"));
+    for needle in [
+        "name: \"acme\"\n",
+        "persistentflags:\n",
+        "\"-v, --verbose*\":",
+        "\"-c, --config=\":",
+        "config: [\"$files\"]",
+        "aliases: [\"c\", \"chk\"]",
+        "exclusiveflags:\n      - [\"quiet\", \"timings\"]\n",
+        "\"-t, --tag=*\":",
+        "\"--color?\":",
+        "\"-p=\":",
+        "\"-e, --env=!\":",
+        "format: [\"json\", \"yaml\", \"text\"]",
+        "env: [\"dev\", \"staging\", \"prod\"]",
+        "hook: [\"$executables\"]",
+        "positional:\n",
+        "- [\"$directories\"]",
+        "positionalany: [\"$files\"]",
+        "- name: \"cache\"",
+        "- name: \"clear\"",
+        "aliases: [\"rm\"]",
+    ] {
+        assert!(yaml.contains(needle), "carapace YAML missing `{needle}`");
+    }
 
-    // Nested subcommands
-    assert!(yaml.contains("- name: \"cache\""));
-    assert!(yaml.contains("- name: \"clear\""));
-    assert!(yaml.contains("aliases: [\"rm\"]"));
-
-    // Hidden items excluded
-    assert!(!yaml.contains("internal-debug"));
-    assert!(!yaml.contains("internal-maintenance"));
-    assert!(!yaml.contains("internal_arg"));
+    for hidden in ["internal-debug", "internal-maintenance", "internal_arg"] {
+        assert!(
+            !yaml.contains(hidden),
+            "hidden item `{hidden}` leaked into carapace YAML"
+        );
+    }
 }
 
 #[test]
 fn renders_nushell_typed_externs() {
     let spec = AcmeCli::spec();
     let nu = render_nushell_externs(spec);
-    assert_eq!(nu, render(spec, IdeTarget::Nushell));
-
-    // Custom choice completers
-    assert!(
-        nu.contains(
-            "def \"nu-complete acme check format\" [] {\n  [\"json\" \"yaml\" \"text\"]\n}"
-        )
-    );
-    assert!(
-        nu.contains(
-            "def \"nu-complete acme deploy env\" [] {\n  [\"dev\" \"staging\" \"prod\"]\n}"
-        )
+    assert_eq!(
+        nu,
+        render(spec, IdeTarget::Nushell),
+        "render_nushell_externs must match unified render()"
     );
 
-    // Root and nested externs
-    assert!(nu.contains("export extern \"acme\" ["));
-    assert!(nu.contains("export extern \"acme check\" ["));
-    assert!(nu.contains("export extern \"acme deploy\" ["));
-    assert!(nu.contains("export extern \"acme cache clear\" ["));
-    assert!(nu.contains("export extern \"acme cache stats\" ["));
-
-    // Flags, short-only flag, typed args, and inherited globals on subcommands
-    assert!(nu.contains("  --format(-f): string@\"nu-complete acme check format\""));
-    assert!(nu.contains("  --env(-e): string@\"nu-complete acme deploy env\""));
-    assert!(nu.contains("  -p: string"));
-    assert!(nu.contains("  workspace: directory"));
-    assert!(nu.contains("  ...files: path"));
-    assert!(nu.contains("  dir?: directory"));
-
-    // Global `--config` propagated into leaf subcommand `acme cache stats`
-    let stats_idx = nu.find("export extern \"acme cache stats\" [");
-    assert!(stats_idx.is_some());
-    if let Some(idx) = stats_idx {
-        let stats_block = &nu[idx..];
-        assert!(stats_block.contains("  --verbose(-v)"));
-        assert!(stats_block.contains("  --config(-c): path"));
+    for needle in [
+        "def \"nu-complete acme check format\" [] {\n  [\"json\" \"yaml\" \"text\"]\n}",
+        "def \"nu-complete acme deploy env\" [] {\n  [\"dev\" \"staging\" \"prod\"]\n}",
+        "export extern \"acme\" [",
+        "export extern \"acme check\" [",
+        "export extern \"acme deploy\" [",
+        "export extern \"acme cache clear\" [",
+        "export extern \"acme cache stats\" [",
+        "  --format(-f): string@\"nu-complete acme check format\"",
+        "  --env(-e): string@\"nu-complete acme deploy env\"",
+        "  -p: string",
+        "  workspace: directory",
+        "  ...files: path",
+        "  dir?: directory",
+    ] {
+        assert!(nu.contains(needle), "nushell output missing `{needle}`");
     }
 
-    // Hidden items excluded
-    assert!(!nu.contains("internal-debug"));
-    assert!(!nu.contains("internal-maintenance"));
-    assert!(!nu.contains("internal_arg"));
+    let stats_idx = nu
+        .find("export extern \"acme cache stats\" [")
+        .expect("acme cache stats extern block");
+    let stats_block = &nu[stats_idx..];
+    assert!(
+        stats_block.contains("  --verbose(-v)"),
+        "nested subcommand must inherit global --verbose"
+    );
+    assert!(
+        stats_block.contains("  --config(-c): path"),
+        "nested subcommand must inherit global --config"
+    );
+
+    for hidden in ["internal-debug", "internal-maintenance", "internal_arg"] {
+        assert!(
+            !nu.contains(hidden),
+            "hidden item `{hidden}` leaked into nushell output"
+        );
+    }
 }
 
 #[test]
@@ -464,33 +668,55 @@ fn renders_warp_workflows_for_nested_and_root_only_clis() {
             "acme deploy",
             "acme cache clear",
             "acme cache stats"
-        ]
+        ],
+        "leaf workflow names should cover all visible leaf subcommands"
     );
 
-    let deploy = workflows.iter().find(|w| w.name == "acme deploy");
-    assert!(deploy.is_some());
-    if let Some(deploy) = deploy {
-        assert_eq!(deploy.command, "acme deploy --env {{env}} {{artifact}}");
-        assert_eq!(deploy.tags, vec!["acme", "deploy"]);
-        assert_eq!(deploy.arguments.len(), 2);
-        assert_eq!(deploy.arguments[0].name, "env");
-        assert_eq!(deploy.arguments[0].default_value.as_deref(), Some("dev"));
-        assert_eq!(deploy.arguments[1].name, "artifact");
-    }
+    let deploy = workflows
+        .iter()
+        .find(|w| w.name == "acme deploy")
+        .expect("acme deploy workflow");
+    assert_eq!(
+        deploy.command, "acme deploy --env {{env}} {{artifact}}",
+        "deploy workflow command template"
+    );
+    assert_eq!(deploy.tags, vec!["acme", "deploy"], "deploy workflow tags");
+    assert_eq!(deploy.arguments.len(), 2, "deploy workflow arg count");
+    assert_eq!(deploy.arguments[0].name, "env", "first arg name");
+    assert_eq!(
+        deploy.arguments[0].default_value.as_deref(),
+        Some("dev"),
+        "first choice becomes default_value"
+    );
+    assert_eq!(deploy.arguments[1].name, "artifact", "second arg name");
 
     let yaml = render(AcmeCli::spec(), IdeTarget::WarpWorkflows);
-    assert_eq!(yaml, render_warp_workflows_yaml(&workflows));
-    assert!(yaml.contains("---\nname: \"acme deploy\"\n"));
-    assert!(yaml.contains("command: \"acme deploy --env {{env}} {{artifact}}\"\n"));
-    assert!(yaml.contains("default_value: \"dev\"\n"));
+    assert_eq!(
+        yaml,
+        render_warp_workflows_yaml(&workflows),
+        "unified render must match render_warp_workflows_yaml"
+    );
+    assert!(
+        yaml.contains("---\nname: \"acme deploy\"\n"),
+        "workflow doc header"
+    );
+    assert!(
+        yaml.contains("command: \"acme deploy --env {{env}} {{artifact}}\"\n"),
+        "workflow command line"
+    );
+    assert!(
+        yaml.contains("default_value: \"dev\"\n"),
+        "workflow default_value"
+    );
 
-    // Root-only CLI fallback produces one workflow
     let solo = workflows_from_spec(SoloCli::spec());
-    assert_eq!(solo.len(), 1);
-    assert_eq!(solo[0].name, "solo");
-    assert_eq!(solo[0].command, "solo {{input}}");
+    assert_eq!(solo.len(), 1, "root-only CLI produces one workflow");
+    assert_eq!(solo[0].name, "solo", "root-only workflow name");
+    assert_eq!(
+        solo[0].command, "solo {{input}}",
+        "root-only workflow command"
+    );
 
-    // Manual WarpWorkflow YAML rendering
     let custom = render_warp_workflows_yaml(&[WarpWorkflow {
         name: "Custom task".to_owned(),
         command: "tool run {{target}}".to_owned(),
@@ -502,166 +728,204 @@ fn renders_warp_workflows_for_nested_and_root_only_clis() {
             default_value: Some("release".to_owned()),
         }],
     }]);
-    assert!(custom.contains("description: \"Run \\\"custom\\\"\\ntask\""));
-    assert!(custom.contains("default_value: \"release\""));
+    assert!(
+        custom.contains("description: \"Run \\\"custom\\\"\\ntask\""),
+        "custom workflow YAML escaping"
+    );
+    assert!(
+        custom.contains("default_value: \"release\""),
+        "custom default_value"
+    );
 }
 
 #[cfg(feature = "kdl")]
 #[test]
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "Integration test combines `?` KDL/JSON parsing with assertion macros"
-)]
-fn kdl_round_trip_matches_compiled_spec_across_all_targets()
--> Result<(), Box<dyn std::error::Error>> {
+fn kdl_round_trip_matches_compiled_spec_across_all_targets() {
     let kdl = AcmeCli::to_kdl();
 
     for &target in IdeTarget::ALL {
-        let rendered = usage_ide_completions::render_from_kdl(&kdl, target)?;
+        let rendered = usage_ide_completions::render_from_kdl(&kdl, target)
+            .expect("KDL rendering should succeed for all targets");
         assert!(
             !rendered.trim().is_empty(),
             "rendered output for target {target} should not be empty"
         );
     }
 
-    let from_kdl_json: Value = serde_json::from_str(&usage_ide_completions::render_from_kdl(
-        &kdl,
-        IdeTarget::InshellisenseJson,
-    )?)?;
-    assert_eq!(from_kdl_json["name"], "acme");
+    let from_kdl_json: Value = serde_json::from_str(
+        &usage_ide_completions::render_from_kdl(&kdl, IdeTarget::InshellisenseJson)
+            .expect("KDL to JSON"),
+    )
+    .expect("valid JSON from KDL");
+    assert_eq!(from_kdl_json["name"], "acme", "KDL root name");
 
-    let config = find_by_name(&from_kdl_json["options"], "--config").ok_or("missing --config")?;
-    assert_eq!(config["isPersistent"], true);
+    let config = require_by_name(&from_kdl_json["options"], "--config");
+    assert_eq!(config["isPersistent"], true, "KDL persistent flag");
     assert_eq!(
         config["args"]["template"], "filepaths",
         "KDL completer lookup must preserve ValueHint::FilePath"
     );
 
-    let check = find_by_name(&from_kdl_json["subcommands"], "check").ok_or("missing check")?;
-    let args = check["args"].as_array().ok_or("check args array")?;
+    let check = require_by_name(&from_kdl_json["subcommands"], "check");
+    let args = check["args"].as_array().expect("check args array");
     assert_eq!(
         args[0]["template"], "folders",
         "KDL completer lookup must preserve ValueHint::DirPath"
     );
-    assert_eq!(args[1]["template"], "filepaths");
-    assert_eq!(args[1]["isVariadic"], true);
+    assert_eq!(args[1]["template"], "filepaths", "KDL second arg hint");
+    assert_eq!(args[1]["isVariadic"], true, "KDL variadic arg");
 
-    let deploy = find_by_name(&from_kdl_json["subcommands"], "deploy").ok_or("missing deploy")?;
-    let env_flag = find_by_name(&deploy["options"], "--env").ok_or("missing --env")?;
-    assert_eq!(env_flag["isRequired"], true);
-    assert_eq!(env_flag["requiresSeparator"], true);
+    let deploy = require_by_name(&from_kdl_json["subcommands"], "deploy");
+    let env_flag = require_by_name(&deploy["options"], "--env");
+    assert_eq!(env_flag["isRequired"], true, "KDL required flag");
+    assert_eq!(env_flag["requiresSeparator"], true, "KDL require_equals");
     assert_eq!(
         env_flag["args"]["suggestions"],
-        json!(["dev", "staging", "prod"])
+        json!(["dev", "staging", "prod"]),
+        "KDL flag choices"
     );
 
-    let cache = find_by_name(&from_kdl_json["subcommands"], "cache").ok_or("missing cache")?;
-    let clear = find_by_name(&cache["subcommands"], "clear").ok_or("missing clear")?;
-    assert_eq!(clear["isDangerous"], true);
+    let cache = require_by_name(&from_kdl_json["subcommands"], "cache");
+    let clear = require_by_name(&cache["subcommands"], "clear");
+    assert_eq!(clear["isDangerous"], true, "KDL destructive effect");
 
-    // Invalid KDL returns InvalidKdl with an underlying error source.
-    let err = usage_ide_completions::render_from_kdl("cmd { unclosed", IdeTarget::Warp);
-    assert!(matches!(err, Err(UsageIdeCompletionsError::InvalidKdl(_))));
-    if let Err(e) = err {
-        assert!(std::error::Error::source(&e).is_some());
-    }
+    let err = usage_ide_completions::render_from_kdl("cmd { unclosed", IdeTarget::Warp)
+        .expect_err("malformed KDL must fail");
+    assert!(
+        matches!(err, UsageIdeCompletionsError::InvalidKdl(_)),
+        "malformed KDL must return InvalidKdl"
+    );
+    assert!(
+        std::error::Error::source(&err).is_some(),
+        "InvalidKdl must expose underlying error source"
+    );
 
-    // Explicit exclusiveOn / Carapace exclusiveflags from KDL
     let conflict_kdl = r#"
 name "demo"
 bin "demo"
 flag "-v --verbose" help="Verbose" conflicts="--quiet"
 flag "-q --quiet" help="Quiet" conflicts="--verbose"
 "#;
-    let conflict_json: Value = serde_json::from_str(&usage_ide_completions::render_from_kdl(
-        conflict_kdl,
-        IdeTarget::InshellisenseJson,
-    )?)?;
-    let verbose = find_by_name(&conflict_json["options"], "--verbose").ok_or("missing verbose")?;
-    assert_eq!(verbose["exclusiveOn"], json!(["--quiet"]));
+    let conflict_json: Value = serde_json::from_str(
+        &usage_ide_completions::render_from_kdl(conflict_kdl, IdeTarget::InshellisenseJson)
+            .expect("conflict KDL to JSON"),
+    )
+    .expect("valid conflict JSON");
+    assert_eq!(
+        require_by_name(&conflict_json["options"], "--verbose")["exclusiveOn"],
+        json!(["--quiet"]),
+        "KDL conflicts map to Fig exclusiveOn"
+    );
 
     let conflict_carapace =
-        usage_ide_completions::render_from_kdl(conflict_kdl, IdeTarget::Carapace)?;
-    assert!(conflict_carapace.contains("exclusiveflags:\n  - [\"quiet\", \"verbose\"]\n"));
-    Ok(())
+        usage_ide_completions::render_from_kdl(conflict_kdl, IdeTarget::Carapace)
+            .expect("conflict KDL to Carapace");
+    assert!(
+        conflict_carapace.contains("exclusiveflags:\n  - [\"quiet\", \"verbose\"]\n"),
+        "KDL conflicts map to sorted Carapace exclusiveflags"
+    );
 }
 
 #[cfg(feature = "cli")]
 #[test]
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "Integration test combines `?` subprocess/file I/O setup with assertion macros"
-)]
-fn cli_binary_renders_from_stdin_and_file_to_stdout_and_out_file()
--> Result<(), Box<dyn std::error::Error>> {
+fn cli_binary_renders_from_stdin_and_file_to_stdout_and_out_file() {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
     let bin = env!("CARGO_BIN_EXE_usage-ide-completions");
 
-    // --help, --version, --list-targets
-    let help = Command::new(bin).arg("--help").output()?;
-    assert!(help.status.success());
-    let help_text = String::from_utf8(help.stdout)?;
-    assert!(help_text.contains("withfig/autocomplete"));
-    assert!(help_text.contains("inshellisense-json"));
+    let help = Command::new(bin)
+        .arg("--help")
+        .output()
+        .expect("run --help");
+    assert!(help.status.success(), "--help must succeed");
+    let help_text = String::from_utf8(help.stdout).expect("utf8 --help");
+    assert!(
+        help_text.contains("withfig/autocomplete"),
+        "--help mentions withfig"
+    );
+    assert!(
+        help_text.contains("inshellisense-json"),
+        "--help mentions inshellisense-json"
+    );
 
-    let version = Command::new(bin).arg("--version").output()?;
-    assert!(version.status.success());
-    assert!(String::from_utf8(version.stdout)?.contains("usage-ide-completions 0.1.0"));
+    let version = Command::new(bin)
+        .arg("--version")
+        .output()
+        .expect("run --version");
+    assert!(version.status.success(), "--version must succeed");
+    assert!(
+        String::from_utf8(version.stdout)
+            .expect("utf8 --version")
+            .contains(concat!("usage-ide-completions ", env!("CARGO_PKG_VERSION"))),
+        "--version must print current package version"
+    );
 
-    let list = Command::new(bin).arg("--list-targets").output()?;
-    assert!(list.status.success());
-    let list_text = String::from_utf8(list.stdout)?;
-    assert!(list_text.lines().any(|l| l == "warp"));
-    assert!(list_text.lines().any(|l| l == "inshellisense"));
-    assert!(list_text.lines().any(|l| l == "carapace"));
-    assert!(list_text.lines().any(|l| l == "nushell"));
-    assert!(list_text.lines().any(|l| l == "warp-workflows"));
+    let list = Command::new(bin)
+        .arg("--list-targets")
+        .output()
+        .expect("run --list-targets");
+    assert!(list.status.success(), "--list-targets must succeed");
+    let list_text = String::from_utf8(list.stdout).expect("utf8 --list-targets");
+    for expected in [
+        "warp",
+        "inshellisense",
+        "carapace",
+        "nushell",
+        "warp-workflows",
+    ] {
+        assert!(
+            list_text.lines().any(|line| line == expected),
+            "--list-targets missing `{expected}`"
+        );
+    }
 
-    // stdin -> stdout JSON
     let kdl = AcmeCli::to_kdl();
     let mut child = Command::new(bin)
         .args(["--target", "inshellisense-json"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .expect("spawn binary for stdin test");
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(kdl.as_bytes())?;
+        stdin.write_all(kdl.as_bytes()).expect("write KDL to stdin");
     }
-    let output = child.wait_with_output()?;
+    let output = child.wait_with_output().expect("wait for stdin child");
     assert!(
         output.status.success(),
         "cli stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let parsed: Value = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(parsed["name"], "acme");
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON on stdout");
+    assert_eq!(parsed["name"], "acme", "stdin JSON root name");
 
-    // input file -> -o output file
-    let tmp_dir = tempfile::tempdir()?;
+    let tmp_dir = tempfile::tempdir().expect("create temp dir");
     let in_file = tmp_dir.path().join("acme.usage.kdl");
     let out_file = tmp_dir.path().join("nested").join("acme.yaml");
-    std::fs::write(&in_file, &kdl)?;
+    std::fs::write(&in_file, &kdl).expect("write temp KDL file");
 
     let status = Command::new(bin)
-        .arg("--target")
-        .arg("carapace")
-        .arg(&in_file)
-        .arg("-o")
+        .args(["--target=carapace", "-o"])
         .arg(&out_file)
-        .status()?;
-    assert!(status.success());
-    let written = std::fs::read_to_string(&out_file)?;
-    assert!(written.contains("name: \"acme\""));
-    assert!(written.contains("persistentflags:"));
+        .arg(&in_file)
+        .status()
+        .expect("run binary with file input and -o output");
+    assert!(status.success(), "file-to-file render must succeed");
+    let written = std::fs::read_to_string(&out_file).expect("read rendered file");
+    assert!(written.contains("name: \"acme\""), "output file root name");
+    assert!(
+        written.contains("persistentflags:"),
+        "output file persistentflags"
+    );
 
-    // Unknown target exits non-zero
     let bad = Command::new(bin)
         .args(["--target", "nonexistent"])
-        .output()?;
-    assert!(!bad.status.success());
-    assert!(String::from_utf8_lossy(&bad.stderr).contains("unknown IDE completion target"));
-    Ok(())
+        .output()
+        .expect("run binary with invalid target");
+    assert!(!bad.status.success(), "unknown target must exit non-zero");
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("unknown IDE completion target"),
+        "unknown target stderr message"
+    );
 }

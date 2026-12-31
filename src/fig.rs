@@ -1,20 +1,19 @@
 //! Open-source `withfig/autocomplete` (`Fig.Spec`) TypeScript and JSON completion renderer.
 //!
 //! Emits the MIT-licensed `Fig.Spec` format consumed by Warp Terminal, Microsoft Inshellisense,
-//! and community completion runtimes (originated by Fig before its AWS CodeWhisperer / Amazon Q
+//! and community completion runtimes (originated by Fig before its AWS `CodeWhisperer` / Amazon Q
 //! Developer CLI / Kiro CLI transition).
-
-use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
 
+use crate::format::{push_indent, write_js_string, write_js_string_array};
 use crate::model::{
     ArgModel, CliModel, CmdModel, CompleteKind, EffectHint, FlagModel, FlagOccurrence, FlagScope,
     Requirement, ValueArity, ValuePresence, ValueSeparator,
 };
 
 /// Controls whether the generated TypeScript file includes a leading comment banner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum HeaderComment {
     /// Include an auto-generated header comment naming the target ecosystem.
     #[default]
@@ -24,7 +23,7 @@ pub enum HeaderComment {
 }
 
 /// Controls the TypeScript export wrapper emitted around `completionSpec`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ModuleExport {
     /// Emit `const completionSpec: Fig.Spec = ...; export default completionSpec;`.
     #[default]
@@ -34,7 +33,7 @@ pub enum ModuleExport {
 }
 
 /// Target dialect for `withfig/autocomplete` (`Fig.Spec`) TypeScript modules.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FigDialect {
     /// Warp Terminal `withfig/autocomplete` `Fig.Spec` module.
     #[default]
@@ -46,7 +45,7 @@ pub enum FigDialect {
 }
 
 /// Configuration options for rendering `withfig/autocomplete` (`Fig.Spec`) TypeScript modules.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct FigOptions {
     /// Target dialect header and type reference style.
     pub dialect: FigDialect,
@@ -87,6 +86,14 @@ impl FigOptions {
         self
     }
 }
+
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<HeaderComment>();
+    assert_send_sync::<ModuleExport>();
+    assert_send_sync::<FigDialect>();
+    assert_send_sync::<FigOptions>();
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommandLevel {
@@ -174,26 +181,31 @@ fn command_to_json(cmd: &CmdModel, level: CommandLevel) -> Value {
             .collect();
         obj.insert("options".to_owned(), Value::Array(opts));
     }
-    if cmd.args.len() == 1 {
-        obj.insert("args".to_owned(), arg_to_json(&cmd.args[0]));
-    } else if cmd.args.len() > 1 {
-        let args: Vec<Value> = cmd.args.iter().map(arg_to_json).collect();
-        obj.insert("args".to_owned(), Value::Array(args));
+    match cmd.args.as_slice() {
+        [] => {}
+        [single] => {
+            obj.insert("args".to_owned(), arg_to_json(single));
+        }
+        many => {
+            let args: Vec<Value> = many.iter().map(arg_to_json).collect();
+            obj.insert("args".to_owned(), Value::Array(args));
+        }
     }
     Value::Object(obj)
 }
 
 fn flag_to_json(flag: &FlagModel, siblings: &[FlagModel]) -> Value {
     let mut obj = Map::new();
-    let names = flag_names(flag);
-    if names.len() == 1 {
-        obj.insert("name".to_owned(), Value::String(names[0].clone()));
+    let mut names = flag_names(flag);
+    let name_val = if names.len() == 1 {
+        names
+            .pop()
+            .map_or_else(|| Value::Array(Vec::new()), Value::String)
     } else {
-        obj.insert(
-            "name".to_owned(),
-            Value::Array(names.into_iter().map(Value::String).collect()),
-        );
-    }
+        Value::Array(names.into_iter().map(Value::String).collect())
+    };
+    obj.insert("name".to_owned(), name_val);
+
     if let Some(ref desc) = flag.description {
         obj.insert("description".to_owned(), Value::String(desc.clone()));
     }
@@ -271,97 +283,114 @@ fn value_spec_to_json(spec: &ValueSpec<'_>) -> Value {
 }
 
 fn render_command_ts(out: &mut String, cmd: &CmdModel, indent: usize, level: CommandLevel) {
-    let pad = " ".repeat(indent);
-    let inner = " ".repeat(indent + 2);
+    let inner = indent + 2;
+    let child = indent + 4;
     out.push_str("{\n");
 
+    push_indent(out, inner);
+    out.push_str("name: ");
     if level == CommandLevel::Subcommand && !cmd.aliases.is_empty() {
-        let mut names = Vec::with_capacity(1 + cmd.aliases.len());
-        names.push(cmd.name.as_str());
-        names.extend(cmd.aliases.iter().map(String::as_str));
-        let _ = writeln!(out, "{inner}name: {},", js_string_array(&names));
+        let mut names: Vec<&str> = Vec::with_capacity(1 + cmd.aliases.len());
+        names.push(&cmd.name);
+        for alias in &cmd.aliases {
+            names.push(alias);
+        }
+        write_js_string_array(out, &names);
     } else {
-        let _ = writeln!(out, "{inner}name: {},", js_string(&cmd.name));
+        write_js_string(out, &cmd.name);
     }
+    out.push_str(",\n");
+
     if let Some(ref desc) = cmd.description {
-        let _ = writeln!(out, "{inner}description: {},", js_string(desc));
+        write_ts_str_field(out, inner, "description", desc);
     }
     if cmd.effect == EffectHint::Destructive {
-        let _ = writeln!(out, "{inner}isDangerous: true,");
+        write_ts_true_field(out, inner, "isDangerous");
     }
     if !cmd.subcommands.is_empty() {
-        let _ = writeln!(out, "{inner}subcommands: [");
-        let child_pad = " ".repeat(indent + 4);
+        push_indent(out, inner);
+        out.push_str("subcommands: [\n");
         for sub in &cmd.subcommands {
-            out.push_str(&child_pad);
-            render_command_ts(out, sub, indent + 4, CommandLevel::Subcommand);
+            push_indent(out, child);
+            render_command_ts(out, sub, child, CommandLevel::Subcommand);
             out.push_str(",\n");
         }
-        let _ = writeln!(out, "{inner}],");
+        push_indent(out, inner);
+        out.push_str("],\n");
     }
     if !cmd.flags.is_empty() {
-        let _ = writeln!(out, "{inner}options: [");
+        push_indent(out, inner);
+        out.push_str("options: [\n");
         for flag in &cmd.flags {
-            render_flag_ts(out, flag, &cmd.flags, indent + 4);
+            render_flag_ts(out, flag, &cmd.flags, child);
         }
-        let _ = writeln!(out, "{inner}],");
+        push_indent(out, inner);
+        out.push_str("],\n");
     }
-    if cmd.args.len() == 1 {
-        let _ = write!(out, "{inner}args: ");
-        render_arg_ts(out, &cmd.args[0], indent + 2);
-        out.push_str(",\n");
-    } else if cmd.args.len() > 1 {
-        let _ = writeln!(out, "{inner}args: [");
-        let child_pad = " ".repeat(indent + 4);
-        for arg in &cmd.args {
-            out.push_str(&child_pad);
-            render_arg_ts(out, arg, indent + 4);
+    match cmd.args.as_slice() {
+        [] => {}
+        [single] => {
+            push_indent(out, inner);
+            out.push_str("args: ");
+            render_arg_ts(out, single, inner);
             out.push_str(",\n");
         }
-        let _ = writeln!(out, "{inner}],");
+        many => {
+            push_indent(out, inner);
+            out.push_str("args: [\n");
+            for arg in many {
+                push_indent(out, child);
+                render_arg_ts(out, arg, child);
+                out.push_str(",\n");
+            }
+            push_indent(out, inner);
+            out.push_str("],\n");
+        }
     }
-    let _ = write!(out, "{pad}}}");
+    push_indent(out, indent);
+    out.push('}');
 }
 
 fn render_flag_ts(out: &mut String, flag: &FlagModel, siblings: &[FlagModel], indent: usize) {
-    let pad = " ".repeat(indent);
-    let inner = " ".repeat(indent + 2);
+    let inner = indent + 2;
     let names = flag_names(flag);
-    let _ = writeln!(out, "{pad}{{");
-    if names.len() == 1 {
-        let _ = writeln!(out, "{inner}name: {},", js_string(&names[0]));
-    } else {
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        let _ = writeln!(out, "{inner}name: {},", js_string_array(&refs));
+    push_indent(out, indent);
+    out.push_str("{\n");
+
+    push_indent(out, inner);
+    out.push_str("name: ");
+    match names.as_slice() {
+        [single] => write_js_string(out, single),
+        many => write_js_string_array(out, many),
     }
+    out.push_str(",\n");
+
     if let Some(ref desc) = flag.description {
-        let _ = writeln!(out, "{inner}description: {},", js_string(desc));
+        write_ts_str_field(out, inner, "description", desc);
     }
     if flag.scope == FlagScope::Global {
-        let _ = writeln!(out, "{inner}isPersistent: true,");
+        write_ts_true_field(out, inner, "isPersistent");
     }
     if flag.occurrence == FlagOccurrence::Repeatable {
-        let _ = writeln!(out, "{inner}isRepeatable: true,");
+        write_ts_true_field(out, inner, "isRepeatable");
     }
     if flag.requirement == Requirement::Required {
-        let _ = writeln!(out, "{inner}isRequired: true,");
+        write_ts_true_field(out, inner, "isRequired");
     }
     if flag.effect == EffectHint::Destructive {
-        let _ = writeln!(out, "{inner}isDangerous: true,");
+        write_ts_true_field(out, inner, "isDangerous");
     }
     let exclusive_on = resolve_flag_refs(&flag.conflicts, siblings);
     if !exclusive_on.is_empty() {
-        let refs: Vec<&str> = exclusive_on.iter().map(String::as_str).collect();
-        let _ = writeln!(out, "{inner}exclusiveOn: {},", js_string_array(&refs));
+        write_ts_array_field(out, inner, "exclusiveOn", &exclusive_on);
     }
     let depends_on = resolve_flag_refs(&flag.requires, siblings);
     if !depends_on.is_empty() {
-        let refs: Vec<&str> = depends_on.iter().map(String::as_str).collect();
-        let _ = writeln!(out, "{inner}dependsOn: {},", js_string_array(&refs));
+        write_ts_array_field(out, inner, "dependsOn", &depends_on);
     }
     if let Some(ref val) = flag.value {
         if val.separator == ValueSeparator::EqualsOnly {
-            let _ = writeln!(out, "{inner}requiresSeparator: true,");
+            write_ts_true_field(out, inner, "requiresSeparator");
         }
         let spec = ValueSpec {
             name: &val.name,
@@ -371,11 +400,13 @@ fn render_flag_ts(out: &mut String, flag: &FlagModel, siblings: &[FlagModel], in
             presence: val.presence,
             arity: val.arity,
         };
-        let _ = write!(out, "{inner}args: ");
-        render_value_ts(out, &spec, indent + 2);
+        push_indent(out, inner);
+        out.push_str("args: ");
+        render_value_ts(out, &spec, inner);
         out.push_str(",\n");
     }
-    let _ = writeln!(out, "{pad}}},");
+    push_indent(out, indent);
+    out.push_str("},\n");
 }
 
 fn render_arg_ts(out: &mut String, arg: &ArgModel, indent: usize) {
@@ -394,36 +425,57 @@ fn render_arg_ts(out: &mut String, arg: &ArgModel, indent: usize) {
 }
 
 fn render_value_ts(out: &mut String, spec: &ValueSpec<'_>, indent: usize) {
-    let pad = " ".repeat(indent);
-    let inner = " ".repeat(indent + 2);
+    let inner = indent + 2;
     out.push_str("{\n");
-    let _ = writeln!(out, "{inner}name: {},", js_string(spec.name));
+    write_ts_str_field(out, inner, "name", spec.name);
     if let Some(desc) = spec.description {
-        let _ = writeln!(out, "{inner}description: {},", js_string(desc));
+        write_ts_str_field(out, inner, "description", desc);
     }
     if spec.presence == ValuePresence::Optional {
-        let _ = writeln!(out, "{inner}isOptional: true,");
+        write_ts_true_field(out, inner, "isOptional");
     }
     if spec.arity == ValueArity::Variadic {
-        let _ = writeln!(out, "{inner}isVariadic: true,");
+        write_ts_true_field(out, inner, "isVariadic");
     }
     if !spec.choices.is_empty() {
-        let refs: Vec<&str> = spec.choices.iter().map(String::as_str).collect();
-        let _ = writeln!(out, "{inner}suggestions: {},", js_string_array(&refs));
+        write_ts_array_field(out, inner, "suggestions", spec.choices);
     }
     if let Some(template) = fig_template(spec.complete) {
-        let _ = writeln!(out, "{inner}template: {},", js_string(template));
+        write_ts_str_field(out, inner, "template", template);
     }
-    let _ = write!(out, "{pad}}}");
+    push_indent(out, indent);
+    out.push('}');
+}
+
+fn write_ts_str_field(out: &mut String, indent: usize, key: &str, value: &str) {
+    push_indent(out, indent);
+    out.push_str(key);
+    out.push_str(": ");
+    write_js_string(out, value);
+    out.push_str(",\n");
+}
+
+fn write_ts_true_field(out: &mut String, indent: usize, key: &str) {
+    push_indent(out, indent);
+    out.push_str(key);
+    out.push_str(": true,\n");
+}
+
+fn write_ts_array_field<S: AsRef<str>>(out: &mut String, indent: usize, key: &str, items: &[S]) {
+    push_indent(out, indent);
+    out.push_str(key);
+    out.push_str(": ");
+    write_js_string_array(out, items);
+    out.push_str(",\n");
 }
 
 fn flag_names(flag: &FlagModel) -> Vec<String> {
     let mut names = Vec::with_capacity(flag.shorts.len() + flag.longs.len());
-    for &s in &flag.shorts {
-        names.push(format!("-{s}"));
+    for &short in &flag.shorts {
+        names.push(format!("-{short}"));
     }
-    for l in &flag.longs {
-        names.push(format!("--{l}"));
+    for long in &flag.longs {
+        names.push(format!("--{long}"));
     }
     names
 }
@@ -451,31 +503,4 @@ const fn fig_template(complete: CompleteKind) -> Option<&'static str> {
         CompleteKind::File => Some("filepaths"),
         CompleteKind::Command | CompleteKind::None => None,
     }
-}
-
-fn js_string_array(items: &[&str]) -> String {
-    let joined: Vec<String> = items.iter().map(|s| js_string(s)).collect();
-    format!("[{}]", joined.join(", "))
-}
-
-fn js_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }

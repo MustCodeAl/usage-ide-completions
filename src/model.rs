@@ -1,6 +1,8 @@
 //! Normalized CLI metadata intermediate representation shared across all IDE-style
 //! terminal completion renderers (built from compiled `usage-rs` specs or `usage-lib` KDL).
 
+use std::borrow::Cow;
+
 use usage_rs::spec::{ArgMeta, CommandMeta, Effect, FlagMeta, Spec};
 
 /// Semantic effect classification mapped onto terminal warnings (for example `isDangerous`).
@@ -43,7 +45,7 @@ pub(crate) enum Requirement {
     Required,
 }
 
-/// Whether a value-taking flag's value can be omitted (e.g. via `default_missing`).
+/// Whether a value-taking flag's value can be omitted (for example via `default_missing`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ValuePresence {
     Required,
@@ -112,11 +114,11 @@ pub(crate) struct FlagModel {
 impl FlagModel {
     /// Primary identifier for the flag without leading dashes (first long name, else first short).
     #[must_use]
-    pub(crate) fn primary_key(&self) -> Option<String> {
+    pub(crate) fn primary_key(&self) -> Option<Cow<'_, str>> {
         self.longs
             .first()
-            .cloned()
-            .or_else(|| self.shorts.first().map(char::to_string))
+            .map(|long| Cow::Borrowed(long.as_ref()))
+            .or_else(|| self.shorts.first().map(|s| Cow::Owned(s.to_string())))
     }
 
     /// Primary CLI token including leading dashes (`--long`, else `-s`).
@@ -124,8 +126,8 @@ impl FlagModel {
     pub(crate) fn primary_token(&self) -> Option<String> {
         self.longs
             .first()
-            .map(|l| format!("--{l}"))
-            .or_else(|| self.shorts.first().map(|s| format!("-{s}")))
+            .map(|long| format!("--{long}"))
+            .or_else(|| self.shorts.first().map(|short| format!("-{short}")))
     }
 
     /// Returns whether `selector` (for example `--quiet`, `-q`, or `quiet`) refers to this flag.
@@ -136,17 +138,19 @@ impl FlagModel {
         }
         if let Some(short_str) = selector.strip_prefix('-') {
             let mut chars = short_str.chars();
-            if let (Some(ch), None) = (chars.next(), chars.next()) {
-                return self.shorts.contains(&ch);
-            }
-            return false;
+            return match (chars.next(), chars.next()) {
+                (Some(ch), None) => self.shorts.contains(&ch),
+                _ => false,
+            };
         }
-        self.longs.iter().any(|candidate| candidate == selector)
-            || (selector.chars().count() == 1
-                && selector
-                    .chars()
-                    .next()
-                    .is_some_and(|ch| self.shorts.contains(&ch)))
+        if self.longs.iter().any(|candidate| candidate == selector) {
+            return true;
+        }
+        let mut chars = selector.chars();
+        match (chars.next(), chars.next()) {
+            (Some(ch), None) => self.shorts.contains(&ch),
+            _ => false,
+        }
     }
 }
 
@@ -168,7 +172,9 @@ impl CliModel {
         let name = spec
             .bin
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or(spec.name)
+            .or_else(|| (!spec.name.trim().is_empty()).then_some(spec.name))
+            .or_else(|| (!spec.root.cmd().name.trim().is_empty()).then_some(spec.root.cmd().name))
+            .unwrap_or("cli")
             .to_owned();
         let description = spec
             .about
@@ -212,25 +218,29 @@ impl CliModel {
 }
 
 fn cmd_from_meta(meta: &CommandMeta<'_>) -> CmdModel {
-    let flags = meta
-        .flags()
-        .iter()
-        .filter(|f| !f.hide())
-        .filter_map(flag_from_meta)
-        .collect();
-    let args = meta
-        .args()
-        .iter()
-        .filter(|a| !a.hide())
-        .map(arg_from_meta)
-        .collect();
-    let subcommands = meta
-        .subcommands()
-        .iter()
-        .copied()
-        .filter(|s| !s.hide())
-        .map(cmd_from_meta)
-        .collect();
+    let mut flags = Vec::with_capacity(meta.flags().len());
+    for flag in meta.flags() {
+        if !flag.hide()
+            && let Some(model) = flag_from_meta(flag)
+        {
+            flags.push(model);
+        }
+    }
+
+    let mut args = Vec::with_capacity(meta.args().len());
+    for arg in meta.args() {
+        if !arg.hide() {
+            args.push(arg_from_meta(arg));
+        }
+    }
+
+    let mut subcommands = Vec::with_capacity(meta.subcommands().len());
+    for &sub in meta.subcommands() {
+        if !sub.hide() {
+            subcommands.push(cmd_from_meta(sub));
+        }
+    }
+
     let hidden_aliases = meta.hidden_aliases();
     let aliases = meta
         .cmd()
@@ -307,44 +317,10 @@ fn flag_from_meta(meta: &FlagMeta<'_>) -> Option<FlagModel> {
     } else {
         Requirement::Optional
     };
-    let value = meta.flag().takes_value.then(|| {
-        let name = meta
-            .value_name()
-            .or_else(|| longs.first().map(String::as_str))
-            .unwrap_or("value")
-            .to_owned();
-        let presence = if meta.flag().value_optional
-            || meta.value_optional()
-            || meta.flag().default_missing.is_some()
-        {
-            ValuePresence::Optional
-        } else {
-            ValuePresence::Required
-        };
-        let arity = if meta.flag().variadic {
-            ValueArity::Variadic
-        } else {
-            ValueArity::Single
-        };
-        let separator = if meta.flag().require_equals {
-            ValueSeparator::EqualsOnly
-        } else {
-            ValueSeparator::SpaceOrEquals
-        };
-        FlagValueModel {
-            name,
-            presence,
-            arity,
-            separator,
-            choices: meta
-                .choices()
-                .iter()
-                .copied()
-                .map(ToOwned::to_owned)
-                .collect(),
-            complete: parse_complete_kind(meta.complete_type()),
-        }
-    });
+    let value = meta
+        .flag()
+        .takes_value
+        .then(|| flag_value_from_meta(meta, &longs));
 
     Some(FlagModel {
         shorts,
@@ -371,6 +347,46 @@ fn flag_from_meta(meta: &FlagMeta<'_>) -> Option<FlagModel> {
             .collect(),
         value,
     })
+}
+
+fn flag_value_from_meta(meta: &FlagMeta<'_>, longs: &[String]) -> FlagValueModel {
+    let name = meta
+        .value_name()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| longs.first().map(String::as_str))
+        .unwrap_or("value")
+        .to_owned();
+    let presence = if meta.flag().value_optional
+        || meta.value_optional()
+        || meta.flag().default_missing.is_some()
+    {
+        ValuePresence::Optional
+    } else {
+        ValuePresence::Required
+    };
+    let arity = if meta.flag().variadic {
+        ValueArity::Variadic
+    } else {
+        ValueArity::Single
+    };
+    let separator = if meta.flag().require_equals {
+        ValueSeparator::EqualsOnly
+    } else {
+        ValueSeparator::SpaceOrEquals
+    };
+    FlagValueModel {
+        name,
+        presence,
+        arity,
+        separator,
+        choices: meta
+            .choices()
+            .iter()
+            .copied()
+            .map(ToOwned::to_owned)
+            .collect(),
+        complete: parse_complete_kind(meta.complete_type()),
+    }
 }
 
 fn arg_from_meta(meta: &ArgMeta<'_>) -> ArgModel {
@@ -412,24 +428,28 @@ const fn effect_from_kdl(effect: Option<usage::SpecCommandEffect>) -> EffectHint
 
 #[cfg(feature = "kdl")]
 fn cmd_from_kdl(spec: &usage::Spec, cmd: &usage::SpecCommand) -> CmdModel {
-    let flags = cmd
-        .flags
-        .iter()
-        .filter(|f| !f.hide)
-        .filter_map(|f| flag_from_kdl(spec, cmd, f))
-        .collect();
-    let args = cmd
-        .args
-        .iter()
-        .filter(|a| !a.hide)
-        .map(|a| arg_from_kdl(spec, cmd, a))
-        .collect();
-    let subcommands = cmd
-        .subcommands
-        .values()
-        .filter(|s| !s.hide)
-        .map(|sub| cmd_from_kdl(spec, sub))
-        .collect();
+    let mut flags = Vec::with_capacity(cmd.flags.len());
+    for flag in &cmd.flags {
+        if !flag.hide
+            && let Some(model) = flag_from_kdl(spec, cmd, flag)
+        {
+            flags.push(model);
+        }
+    }
+
+    let mut args = Vec::with_capacity(cmd.args.len());
+    for arg in &cmd.args {
+        if !arg.hide {
+            args.push(arg_from_kdl(spec, cmd, arg));
+        }
+    }
+
+    let mut subcommands = Vec::with_capacity(cmd.subcommands.len());
+    for sub in cmd.subcommands.values() {
+        if !sub.hide {
+            subcommands.push(cmd_from_kdl(spec, sub));
+        }
+    }
 
     CmdModel {
         name: cmd.name.clone(),
@@ -472,45 +492,10 @@ fn flag_from_kdl(
     } else {
         Requirement::Optional
     };
-    let value = flag.arg.as_ref().map(|arg| {
-        let name = if !arg.name.trim().is_empty() {
-            arg.name.clone()
-        } else {
-            flag.long
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "value".to_owned())
-        };
-        let presence = if flag.value_optional || flag.default_missing.is_some() || !arg.required {
-            ValuePresence::Optional
-        } else {
-            ValuePresence::Required
-        };
-        let arity = if arg.var {
-            ValueArity::Variadic
-        } else {
-            ValueArity::Single
-        };
-        let separator = if flag.require_equals {
-            ValueSeparator::EqualsOnly
-        } else {
-            ValueSeparator::SpaceOrEquals
-        };
-        let choices = arg
-            .choices
-            .as_ref()
-            .map(|c| c.choices.clone())
-            .unwrap_or_default();
-        let complete = spec.completer(cmd, arg).and_then(|c| c.type_.as_deref());
-        FlagValueModel {
-            name,
-            presence,
-            arity,
-            separator,
-            choices,
-            complete: parse_complete_kind(complete),
-        }
-    });
+    let value = flag
+        .arg
+        .as_ref()
+        .map(|arg| flag_value_from_kdl(spec, cmd, flag, arg));
 
     Some(FlagModel {
         shorts: flag.short.clone(),
@@ -532,12 +517,56 @@ fn flag_from_kdl(
 }
 
 #[cfg(feature = "kdl")]
+fn flag_value_from_kdl(
+    spec: &usage::Spec,
+    cmd: &usage::SpecCommand,
+    flag: &usage::SpecFlag,
+    arg: &usage::SpecArg,
+) -> FlagValueModel {
+    let name = if arg.name.trim().is_empty() {
+        flag.long
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "value".to_owned())
+    } else {
+        arg.name.clone()
+    };
+    let presence = if flag.value_optional || flag.default_missing.is_some() || !arg.required {
+        ValuePresence::Optional
+    } else {
+        ValuePresence::Required
+    };
+    let arity = if arg.var {
+        ValueArity::Variadic
+    } else {
+        ValueArity::Single
+    };
+    let separator = if flag.require_equals {
+        ValueSeparator::EqualsOnly
+    } else {
+        ValueSeparator::SpaceOrEquals
+    };
+    let choices = arg
+        .choices
+        .as_ref()
+        .map_or_else(Vec::new, |c| c.choices.clone());
+    let complete = spec.completer(cmd, arg).and_then(|c| c.type_.as_deref());
+    FlagValueModel {
+        name,
+        presence,
+        arity,
+        separator,
+        choices,
+        complete: parse_complete_kind(complete),
+    }
+}
+
+#[cfg(feature = "kdl")]
 fn arg_from_kdl(spec: &usage::Spec, cmd: &usage::SpecCommand, arg: &usage::SpecArg) -> ArgModel {
     let choices = arg
         .choices
         .as_ref()
-        .map(|c| c.choices.clone())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |c| c.choices.clone());
     let complete = spec.completer(cmd, arg).and_then(|c| c.type_.as_deref());
     ArgModel {
         name: arg.name.clone(),
