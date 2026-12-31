@@ -5,6 +5,23 @@ All notable changes to `usage-ide-completions` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-31
+
+### Changed
+
+- Extracted leaf `target` and `format` modules to eliminate circular module dependencies and cross-renderer coupling.
+- Streamed indentation, JS/YAML string lists, Carapace subcommand trees, and Nushell choice arrays directly into output buffers without intermediate temporary buffers.
+- Returned borrowed `Cow<'_, str>` from `FlagModel::primary_key` and decomposed `flag_from_meta`, `flag_from_kdl`, and `render_extern` into focused helpers.
+- Added `Default` for `IdeTarget` (`IdeTarget::Warp`) and `Hash` derives on `HeaderComment`, `ModuleExport`, `FigDialect`, `FigOptions`, `WarpWorkflow`, and `WarpWorkflowArg`.
+- Enabled full BeautifulRust pedantic Clippy lints with `clippy.toml` and removed `as` conversions and `#[expect(clippy::panic_in_result_fn)]` in tests.
+
+### Fixed
+
+- Escaped ASCII control characters in Nushell double-quoted strings and DEL (`\u007f`) in YAML strings; quoted YAML reserved keywords (`true`, `false`, `yes`, `no`, `on`, `off`, `null`) and numeric keys in Carapace flag completions.
+- Disambiguated Nushell choice completer names when a flag and positional argument share the same name, and deduplicated colliding sanitized positional argument names.
+- Deduplicated Warp Workflow tags when a top-level subcommand matches the binary name, and normalized blank `Spec` binary/name fallback to `"cli"` for compiled specs to match KDL parsing.
+- Added `--target=<VAL>`, `--out=<PATH>`, `-` (stdin), `--` (end-of-options), and unexpected extra positional argument validation to the `usage-ide-completions` CLI binary.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added
