@@ -22,15 +22,15 @@ Add `usage-ide-completions` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-usage-rs = "7.7"
-usage-ide-completions = "0.1"
+usage-rs = "8.0"
+usage-ide-completions = "0.2"
 ```
 
 To parse `.usage.kdl` files directly via `usage-lib`, enable the `kdl` feature:
 
 ```toml
 [dependencies]
-usage-ide-completions = { version = "0.1", features = ["kdl"] }
+usage-ide-completions = { version = "0.2", features = ["kdl"] }
 ```
 
 To build the standalone CLI binary (`usage-ide-completions`), enable the `cli` feature (which implies `kdl`):
@@ -177,7 +177,7 @@ mycli --usage-spec | usage-ide-completions --target warp-workflows -o ~/.warp/wo
 
 | Feature | Default | Description |
 |---|---|---|
-| `kdl` | off | Enables `render_from_kdl` using `usage-lib` (`7.7`) |
+| `kdl` | off | Enables `render_from_kdl` using `usage-lib` (`8.0`) |
 | `cli` | off | Builds the `usage-ide-completions` binary (enables `kdl`) |
 
 ## License

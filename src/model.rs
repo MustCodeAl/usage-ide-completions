@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use usage_rs::spec::{ArgMeta, CommandMeta, Effect, FlagMeta, Spec};
+use usage_rs::spec::{ArgMetaRef, CommandMeta, Effect, FlagMetaRef, Spec};
 
 /// Semantic effect classification mapped onto terminal warnings (for example `isDangerous`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -218,7 +218,7 @@ impl CliModel {
 }
 
 fn cmd_from_meta(meta: &CommandMeta<'_>) -> CmdModel {
-    let mut flags = Vec::with_capacity(meta.flags().len());
+    let mut flags = Vec::new();
     for flag in meta.flags() {
         if !flag.hide()
             && let Some(model) = flag_from_meta(flag)
@@ -227,7 +227,7 @@ fn cmd_from_meta(meta: &CommandMeta<'_>) -> CmdModel {
         }
     }
 
-    let mut args = Vec::with_capacity(meta.args().len());
+    let mut args = Vec::new();
     for arg in meta.args() {
         if !arg.hide() {
             args.push(arg_from_meta(arg));
@@ -274,22 +274,19 @@ const fn effect_from_usage(effect: Option<Effect>) -> EffectHint {
     }
 }
 
-fn flag_from_meta(meta: &FlagMeta<'_>) -> Option<FlagModel> {
+fn flag_from_meta(meta: FlagMetaRef<'_>) -> Option<FlagModel> {
     let hidden_shorts = meta.hidden_shorts();
     let hidden_longs = meta.hidden_longs();
-    let shorts: Vec<char> = meta
-        .flag()
-        .shorts
+    let flag = meta.flag();
+    let shorts: Vec<char> = flag
+        .shorts()
         .iter()
         .copied()
         .filter(|b| !hidden_shorts.contains(b))
         .map(char::from)
         .collect();
-    let longs: Vec<String> = meta
-        .flag()
-        .longs
-        .iter()
-        .copied()
+    let longs: Vec<String> = flag
+        .longs()
         .filter(|l| !hidden_longs.contains(l))
         .map(ToOwned::to_owned)
         .collect();
@@ -297,14 +294,14 @@ fn flag_from_meta(meta: &FlagMeta<'_>) -> Option<FlagModel> {
         return None;
     }
 
-    let scope = if meta.flag().global {
+    let scope = if flag.global() {
         FlagScope::Global
     } else {
         FlagScope::Local
     };
     let occurrence = if meta.repeatable()
         || meta.count()
-        || meta.flag().variadic
+        || flag.variadic()
         || meta.var_min().is_some()
         || meta.var_max().is_some()
     {
@@ -317,9 +314,8 @@ fn flag_from_meta(meta: &FlagMeta<'_>) -> Option<FlagModel> {
     } else {
         Requirement::Optional
     };
-    let value = meta
-        .flag()
-        .takes_value
+    let value = flag
+        .takes_value()
         .then(|| flag_value_from_meta(meta, &longs));
 
     Some(FlagModel {
@@ -349,27 +345,26 @@ fn flag_from_meta(meta: &FlagMeta<'_>) -> Option<FlagModel> {
     })
 }
 
-fn flag_value_from_meta(meta: &FlagMeta<'_>, longs: &[String]) -> FlagValueModel {
+fn flag_value_from_meta(meta: FlagMetaRef<'_>, longs: &[String]) -> FlagValueModel {
+    let flag = meta.flag();
     let name = meta
         .value_name()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| longs.first().map(String::as_str))
         .unwrap_or("value")
         .to_owned();
-    let presence = if meta.flag().value_optional
-        || meta.value_optional()
-        || meta.flag().default_missing.is_some()
-    {
-        ValuePresence::Optional
-    } else {
-        ValuePresence::Required
-    };
-    let arity = if meta.flag().variadic {
+    let presence =
+        if flag.value_optional() || meta.value_optional() || flag.default_missing().is_some() {
+            ValuePresence::Optional
+        } else {
+            ValuePresence::Required
+        };
+    let arity = if flag.variadic() {
         ValueArity::Variadic
     } else {
         ValueArity::Single
     };
-    let separator = if meta.flag().require_equals {
+    let separator = if flag.require_equals() {
         ValueSeparator::EqualsOnly
     } else {
         ValueSeparator::SpaceOrEquals
@@ -389,19 +384,20 @@ fn flag_value_from_meta(meta: &FlagMeta<'_>, longs: &[String]) -> FlagValueModel
     }
 }
 
-fn arg_from_meta(meta: &ArgMeta<'_>) -> ArgModel {
+fn arg_from_meta(meta: ArgMetaRef<'_>) -> ArgModel {
+    let arg = meta.arg();
     ArgModel {
-        name: meta.arg().name.to_owned(),
+        name: arg.name().to_owned(),
         description: meta
             .help()
             .filter(|s| !s.trim().is_empty())
             .map(ToOwned::to_owned),
-        requirement: if meta.arg().required {
+        requirement: if arg.required() {
             Requirement::Required
         } else {
             Requirement::Optional
         },
-        arity: if meta.arg().var {
+        arity: if arg.var() {
             ValueArity::Variadic
         } else {
             ValueArity::Single

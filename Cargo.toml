@@ -1,6 +1,6 @@
 [package]
 name = "usage-ide-completions"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["MustCodeAl"]
@@ -29,12 +29,12 @@ required-features = ["cli"]
 [dependencies]
 serde_json = "1"
 thiserror = "2"
-usage-rs = { version = "7.7", default-features = false, features = ["spec"] }
-usage-lib = { version = "7.7", default-features = false, optional = true }
+usage-rs = { version = "8.0", default-features = false, features = ["spec"] }
+usage-lib = { version = "8.0", default-features = false, optional = true }
 
 [dev-dependencies]
 tempfile = "3"
-usage-rs = { version = "7.7", features = ["completions"] }
+usage-rs = { version = "8.0", features = ["completions"] }
 
 [lints.rust]
 unsafe_code = "forbid"
