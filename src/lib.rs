@@ -1,4 +1,7 @@
-//! Generate IDE-style terminal completions directly from [`usage_rs`] CLIs or `.usage.kdl` specs.
+//! Generate IDE-style terminal completions and `.usage.kdl` specs directly from [`usage_rs`]
+//! CLIs, `.usage.kdl` files, installed `usage`-powered CLI binaries, `#USAGE` scripts, or any
+//! CLI's `--help` output, with transparent `usage` CLI pass-through and [`jdx_err::Diagnostic`]
+//! reporting.
 //!
 //! Supported targets via [`IdeTarget`]:
 //! - Warp Terminal ([`IdeTarget::Warp`] `withfig/autocomplete` `Fig.Spec` TypeScript and [`IdeTarget::WarpWorkflows`] `~/.warp/workflows/<bin>.yaml`)
@@ -33,25 +36,96 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "kdl")]
+mod auto_discover;
 mod carapace;
+#[cfg(feature = "kdl")]
+mod command_spec;
+#[cfg(feature = "kdl")]
+mod discover;
+mod error;
 mod fig;
+mod fig_ts;
 mod format;
+#[cfg(feature = "kdl")]
+mod help_args;
+#[cfg(feature = "kdl")]
+mod help_discover;
+#[cfg(feature = "kdl")]
+mod help_flags;
+#[cfg(feature = "kdl")]
+mod help_parse;
+#[cfg(feature = "kdl")]
+mod help_text;
+mod install;
 mod model;
+#[cfg(feature = "kdl")]
+mod model_kdl;
 mod nushell;
+#[cfg(feature = "kdl")]
+mod probe;
 mod target;
+#[cfg(feature = "kdl")]
+mod usage_cli;
+#[cfg(feature = "kdl")]
+mod usage_delegate;
+#[cfg(feature = "kdl")]
+mod usage_passthrough;
 mod warp_workflows;
 
 use serde_json::Value;
 use usage_rs::spec::Spec;
 
+#[cfg(feature = "kdl")]
+pub use crate::auto_discover::{
+    DiscoveredAppSpec, DiscoveredSpecSource, SpecDiscoveryMode, discover_app_spec_with_fallback,
+    discover_app_spec_with_mode, render_from_app_auto,
+};
+#[cfg(feature = "kdl")]
+pub use crate::command_spec::UsageCommandSpec;
+#[cfg(feature = "kdl")]
+pub use crate::discover::{
+    AppDiscoveryOptions, DEFAULT_PROBE_COMMANDS, DEFAULT_PROBE_TIMEOUT, DiscoveredSpec,
+    RenderedAppCompletion, discover_app_spec, discover_app_spec_with, discover_script_spec,
+    render_from_app, render_from_app_with, render_from_script_file,
+};
+pub use crate::error::UsageIdeCompletionsError;
+#[cfg(feature = "kdl")]
+pub use crate::error::{KdlParseError, ProbeFailure};
 pub use crate::fig::{FigDialect, FigOptions, HeaderComment, ModuleExport};
 #[cfg(feature = "kdl")]
-pub use crate::target::KdlParseError;
-pub use crate::target::{IdeTarget, UsageIdeCompletionsError};
+pub use crate::help_discover::{
+    DEFAULT_HELP_MAX_COMMANDS, DEFAULT_HELP_MAX_DEPTH, HelpDiscoverOptions, discover_from_help,
+    render_from_help_app, render_kdl_from_help_app,
+};
+#[cfg(feature = "kdl")]
+pub use crate::help_parse::{parse_help_text, render_from_help, render_kdl_from_help};
+pub use crate::install::{
+    GENERATED_FILE_MARKER, InstallOutcome, InstallStatus, OverwritePolicy, install_completion,
+    install_completion_in,
+};
+pub use crate::target::{CompletionTarget, IdeTarget, UsageShell};
+#[cfg(feature = "kdl")]
+pub use crate::usage_cli::{
+    CompletionSpecSource, DEFAULT_USAGE_BIN, DelegationMode, GenerateCompletionRequest,
+    GeneratedCompletion, USAGE_BIN_ENV_VAR, generate_completion, render_from_usage_cmd,
+    resolve_default_usage_bin,
+};
+#[cfg(feature = "kdl")]
+pub use crate::usage_delegate::{
+    UsageCliDelegationOptions, UsageCliDelivery, delegate_usage_cli_completion,
+};
+#[cfg(feature = "kdl")]
+pub use crate::usage_passthrough::{
+    PassthroughExit, UsagePassthroughOptions, forward_usage_cli, resolve_real_usage_binary,
+};
 pub use crate::warp_workflows::{WarpWorkflow, WarpWorkflowArg, render_warp_workflows_yaml};
+#[cfg(feature = "kdl")]
+pub use usage::Spec as UsageSpec;
 
 use crate::carapace::render_carapace_yaml;
-use crate::fig::{render_fig_json, render_fig_ts};
+use crate::fig::render_fig_json;
+use crate::fig_ts::render_fig_ts;
 use crate::model::CliModel;
 use crate::nushell::render_nushell_module;
 use crate::warp_workflows::synthesize_workflows;
@@ -104,12 +178,29 @@ pub fn workflows_from_spec(spec: &Spec<'_>) -> Vec<WarpWorkflow> {
 /// Returns [`UsageIdeCompletionsError::InvalidKdl`] if `kdl` is not a valid Usage KDL spec.
 #[cfg(feature = "kdl")]
 pub fn render_from_kdl(kdl: &str, target: IdeTarget) -> Result<String, UsageIdeCompletionsError> {
-    let parsed: usage::Spec = kdl.parse().map_err(KdlParseError)?;
-    let model = CliModel::from_kdl_spec(&parsed);
+    render_from_kdl_for_bin(kdl, None, target)
+}
+
+/// Renders IDE-style completions for `target` from a Usage KDL string, optionally overriding
+/// the CLI binary name when the spec omits `bin` or declares another name.
+///
+/// # Errors
+/// Returns [`UsageIdeCompletionsError::InvalidKdl`] if `kdl` is not a valid Usage KDL spec.
+#[cfg(feature = "kdl")]
+pub fn render_from_kdl_for_bin(
+    kdl: &str,
+    bin_name: Option<&str>,
+    target: IdeTarget,
+) -> Result<String, UsageIdeCompletionsError> {
+    let mut parsed: usage::Spec = kdl.parse().map_err(KdlParseError)?;
+    if let Some(explicit) = bin_name.map(str::trim).filter(|name| !name.is_empty()) {
+        explicit.clone_into(&mut parsed.bin);
+    }
+    let model = CliModel::from_kdl_spec(parsed);
     Ok(render_model(&model, target))
 }
 
-fn render_model(model: &CliModel, target: IdeTarget) -> String {
+pub(crate) fn render_model(model: &CliModel, target: IdeTarget) -> String {
     match target {
         IdeTarget::Warp => render_fig_ts(model, FigOptions::for_dialect(FigDialect::Warp)),
         IdeTarget::Inshellisense => {

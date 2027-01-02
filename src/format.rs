@@ -47,8 +47,13 @@ pub(crate) fn write_js_string_array<S: AsRef<str>>(out: &mut String, items: &[S]
     out.push(']');
 }
 
-/// Appends a double-quoted YAML scalar string to `out`.
-pub(crate) fn write_yaml_str(out: &mut String, value: &str) {
+#[derive(Clone, Copy)]
+enum UnicodeEscapeStyle {
+    FourHex,
+    BracedHex,
+}
+
+fn write_double_quoted_escaped(out: &mut String, value: &str, style: UnicodeEscapeStyle) {
     out.push('"');
     for ch in value.chars() {
         match ch {
@@ -57,13 +62,23 @@ pub(crate) fn write_yaml_str(out: &mut String, value: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if u32::from(c) < 0x20 || c == '\u{007f}' => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
-            }
+            c if u32::from(c) < 0x20 || c == '\u{007f}' => match style {
+                UnicodeEscapeStyle::FourHex => {
+                    let _ = write!(out, "\\u{:04x}", u32::from(c));
+                }
+                UnicodeEscapeStyle::BracedHex => {
+                    let _ = write!(out, "\\u{{{:04x}}}", u32::from(c));
+                }
+            },
             c => out.push(c),
         }
     }
     out.push('"');
+}
+
+/// Appends a double-quoted YAML scalar string to `out`.
+pub(crate) fn write_yaml_str(out: &mut String, value: &str) {
+    write_double_quoted_escaped(out, value, UnicodeEscapeStyle::FourHex);
 }
 
 /// Appends a YAML mapping key, quoting values that could parse as YAML keywords or numbers.
@@ -96,21 +111,7 @@ fn is_safe_plain_yaml_key(key: &str) -> bool {
 
 /// Appends a double-quoted Nushell string literal to `out`.
 pub(crate) fn write_nu_quote(out: &mut String, value: &str) {
-    out.push('"');
-    for ch in value.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if u32::from(c) < 0x20 || c == '\u{007f}' => {
-                let _ = write!(out, "\\u{{{:04x}}}", u32::from(c));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
+    write_double_quoted_escaped(out, value, UnicodeEscapeStyle::BracedHex);
 }
 
 /// Appends a single-line comment body to `out`, flattening line breaks into spaces.

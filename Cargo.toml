@@ -1,6 +1,6 @@
 [package]
 name = "usage-ide-completions"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["MustCodeAl"]
@@ -11,6 +11,7 @@ readme = "README.md"
 keywords = ["usage-rs", "completions", "warp", "inshellisense", "carapace"]
 categories = ["command-line-utilities", "development-tools"]
 exclude = [".github/", "clippy.toml", "deny.toml", "mise.toml"]
+autobins = false
 
 [package.metadata.docs.rs]
 all-features = true
@@ -19,7 +20,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = []
 kdl = ["dep:usage-lib"]
-cli = ["kdl"]
+cli = ["kdl", "jdx-err/cli"]
 
 [[bin]]
 name = "usage-ide-completions"
@@ -27,10 +28,11 @@ path = "src/bin/usage_ide_completions.rs"
 required-features = ["cli"]
 
 [dependencies]
+jdx-err = { version = "0.1", default-features = false }
 serde_json = "1"
 thiserror = "2"
 usage-rs = { version = "8.0", default-features = false, features = ["spec"] }
-usage-lib = { version = "8.0", default-features = false, optional = true }
+usage-lib = { version = "8.0", default-features = false, optional = true, features = ["jdx-err"] }
 
 [dev-dependencies]
 tempfile = "3"
